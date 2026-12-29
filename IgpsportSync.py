@@ -65,15 +65,28 @@ class IgpSigner:
     @staticmethod
     def _download_wasm():
         """index.html -> entry js -> current .wasm (no hardcoded hash)."""
-        idx = requests.get(IGP_APP + "/", headers={"User-Agent": UA}, timeout=30).text
-        entry = re.search(r"/assets/js/[A-Za-z0-9_-]+\.js", idx)
-        if not entry:
+        get = lambda p: requests.get(IGP_APP + p, headers={"User-Agent": UA}, timeout=30)
+        js_re = r"/?assets/js/[A-Za-z0-9_-]+\.js"
+        wasm_re = r"/assets/[A-Za-z0-9_-]*wasm[A-Za-z0-9_-]*\.wasm"
+        # The wasm loader lives in a code-split chunk: scan the scripts listed
+        # in index.html (entry + modulepreloads) first, then entry's chunks.
+        queue = list(dict.fromkeys(re.findall(js_re, get("/").text)))
+        if not queue:
             raise RuntimeError("找不到入口 JS，iGPSPORT 页面结构可能已变更")
-        js = requests.get(IGP_APP + entry.group(0), headers={"User-Agent": UA}, timeout=30).text
-        wasm = re.search(r"/assets/[A-Za-z0-9_-]*wasm[A-Za-z0-9_-]*\.wasm", js)
-        if not wasm:
-            raise RuntimeError("找不到签名 WASM 地址，iGPSPORT 前端可能已升级")
-        return requests.get(IGP_APP + wasm.group(0), headers={"User-Agent": UA}, timeout=30).content
+        queue = ["/" + p.lstrip("/") for p in queue]
+        seen = set()
+        while queue:
+            path = queue.pop(0)
+            if path in seen:
+                continue
+            seen.add(path)
+            js = get(path).text
+            wasm = re.search(wasm_re, js)
+            if wasm:
+                return get(wasm.group(0)).content
+            queue += ["/" + p.lstrip("/") for p in re.findall(js_re, js)
+                      if "/" + p.lstrip("/") not in seen]
+        raise RuntimeError("找不到签名 WASM 地址，iGPSPORT 前端可能已升级")
 
     @staticmethod
     def _decode_secret(e):
